@@ -92,12 +92,12 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
     // Bắt buộc cho Aiven: bỏ qua SSL cert validation (Aiven dùng self-signed cert)
     options.CertificateValidation += (sender, certificate, chain, sslPolicyErrors) => true;
 
-    // Tăng timeout cho cloud Redis (network latency cao hơn localhost)
-    options.ConnectTimeout = 10000;    // 10 giây để connect
-    options.SyncTimeout = 10000;       // 10 giây cho sync ops
-    options.AsyncTimeout = 10000;      // 10 giây cho async ops
-    options.ConnectRetry = 5;          // Retry 5 lần nếu kết nối thất bại
-    options.KeepAlive = 60;            // Giữ alive mỗi 60s
+    // Timeout ngắn để fail-fast nếu Redis cloud tạm offline, không làm treo request user
+    options.ConnectTimeout = 2500;
+    options.SyncTimeout = 2500;
+    options.AsyncTimeout = 2500;
+    options.ConnectRetry = 2;
+    options.KeepAlive = 60;
     options.AbortOnConnectFail = false; // Không abort app nếu Redis down
 
     options.ReconnectRetryPolicy = new LinearRetry(1000); // Retry mỗi 1s

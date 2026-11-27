@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using StackExchange.Redis;
 using System.Text.Json;
 using AgriLink_DH.Domain.Interface;
@@ -8,6 +9,9 @@ public class RedisService : ICacheService
 {
     private readonly IConnectionMultiplexer _redis;
     private readonly IDatabase _database;
+
+    // Fallback in-memory cho Refresh Token khi Redis cloud tạm offline (tránh lỗi 500 khi Login/Refresh)
+    private static readonly ConcurrentDictionary<string, (string Token, DateTime ExpiryUtc)> _fallbackRefreshTokens = new();
 
     public RedisService(IConnectionMultiplexer redis)
     {
@@ -20,29 +24,52 @@ public class RedisService : ICacheService
     public async Task<bool> SetRefreshTokenAsync(string userId, string refreshToken, TimeSpan expiration)
     {
         var key = $"refresh_token:{userId}";
-        return await _database.StringSetAsync(key, refreshToken, expiration);
+        _fallbackRefreshTokens[key] = (refreshToken, DateTime.UtcNow.Add(expiration));
+
+        if (!_redis.IsConnected) return true;
+        try { return await _database.StringSetAsync(key, refreshToken, expiration); }
+        catch { return true; }
     }
 
     public async Task<string?> GetRefreshTokenAsync(string userId)
     {
         var key = $"refresh_token:{userId}";
-        var value = await _database.StringGetAsync(key);
-        return value.HasValue ? value.ToString() : null;
+        if (_redis.IsConnected)
+        {
+            try
+            {
+                var value = await _database.StringGetAsync(key);
+                if (value.HasValue) return value.ToString();
+            }
+            catch { /* fallback below */ }
+        }
+
+        if (_fallbackRefreshTokens.TryGetValue(key, out var entry) && DateTime.UtcNow < entry.ExpiryUtc)
+            return entry.Token;
+
+        _fallbackRefreshTokens.TryRemove(key, out _);
+        return null;
     }
 
     public async Task<bool> DeleteRefreshTokenAsync(string userId)
     {
         var key = $"refresh_token:{userId}";
-        return await _database.KeyDeleteAsync(key);
+        _fallbackRefreshTokens.TryRemove(key, out _);
+
+        if (!_redis.IsConnected) return true;
+        try { return await _database.KeyDeleteAsync(key); }
+        catch { return true; }
     }
 
     // ========== Generic Cache Methods ==========
     
     /// <summary>
-    /// Get cached object (deserialized from JSON)
+    /// Get cached object (deserialized from JSON) — fail-fast nếu Redis đang offline để không treo request 10s
     /// </summary>
     public async Task<T?> GetAsync<T>(string key) where T : class
     {
+        if (!_redis.IsConnected) return null;
+
         var value = await _database.StringGetAsync(key);
         if (!value.HasValue)
             return null;
@@ -55,6 +82,8 @@ public class RedisService : ICacheService
     /// </summary>
     public async Task<bool> SetAsync<T>(string key, T value, TimeSpan? expiration = null) where T : class
     {
+        if (!_redis.IsConnected) return false;
+
         var json = JsonSerializer.Serialize(value);
         
         if (expiration.HasValue)
@@ -70,6 +99,7 @@ public class RedisService : ICacheService
     /// </summary>
     public async Task<bool> DeleteAsync(string key)
     {
+        if (!_redis.IsConnected) return false;
         return await _database.KeyDeleteAsync(key);
     }
 
@@ -78,6 +108,7 @@ public class RedisService : ICacheService
     /// </summary>
     public async Task<bool> ExistsAsync(string key)
     {
+        if (!_redis.IsConnected) return false;
         return await _database.KeyExistsAsync(key);
     }
 
@@ -87,6 +118,8 @@ public class RedisService : ICacheService
     /// </summary>
     public async Task DeleteByPatternAsync(string pattern)
     {
+        if (!_redis.IsConnected) return;
+
         // Get all endpoints
         var endpoints = _redis.GetEndPoints();
         foreach (var endpoint in endpoints)
