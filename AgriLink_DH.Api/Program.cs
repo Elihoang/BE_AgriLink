@@ -146,8 +146,11 @@ builder.Services.AddAuthorization();
 // Bind MomoSettings
 builder.Services.Configure<MomoSettings>(builder.Configuration.GetSection("MomoDisbursement"));
 
-// Bind RoboflowSettings
+// Bind RoboflowSettings (legacy - giữ để dùng lại khi cần)
 builder.Services.Configure<RoboflowSettings>(builder.Configuration.GetSection("Roboflow"));
+
+// Bind DiagnoseEngineSettings (switch giữa ONNX local và Roboflow)
+builder.Services.Configure<DiagnoseEngineSettings>(builder.Configuration.GetSection("DiagnoseEngine"));
 
 // Bind Gemini Settings (OpenAI / Gemini API)
 builder.Services.Configure<GeminiSettings>(builder.Configuration.GetSection("Gemini"));
@@ -155,6 +158,7 @@ builder.Services.Configure<GeminiSettings>(builder.Configuration.GetSection("Gem
 // Add Repositories and Services
 builder.Services.AddRepositories();
 builder.Services.AddApplicationServices();
+builder.Services.AddQuartzJobs(builder.Configuration);
 
 // Add Swagger/OpenAPI
 builder.Services.AddEndpointsApiExplorer();
@@ -201,13 +205,29 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
-// Add CORS
+// Add CORS (hỗ trợ nhiều domain ngăn cách bằng dấu phẩy trong FrontendUrl + domain Vercel demo)
 builder.Services.AddCors(options =>
 {
-    var frontendUrl = builder.Configuration["FrontendUrl"] ?? "http://localhost:5173";
+    var frontendUrls = (builder.Configuration["FrontendUrl"] ?? "http://localhost:5173")
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    var allowedOrigins = new HashSet<string>(frontendUrls, StringComparer.OrdinalIgnoreCase)
+    {
+        "https://duyhoang.io.vn",
+        "http://duyhoang.io.vn"
+    };
+
     options.AddPolicy("AllowAll", policy =>
     {
-        policy.WithOrigins(frontendUrl, "https://duyhoang.io.vn", "http://duyhoang.io.vn")
+        policy.SetIsOriginAllowed(origin =>
+              {
+                  if (allowedOrigins.Contains(origin)) return true;
+                  if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+                  {
+                      return uri.Host.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase);
+                  }
+                  return false;
+              })
               .AllowAnyMethod()
               .AllowAnyHeader()
               .AllowCredentials();

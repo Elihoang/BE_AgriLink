@@ -6,6 +6,7 @@ WORKDIR /src
 COPY ["AgriLink_DH.Api/AgriLink_DH.Api.csproj", "AgriLink_DH.Api/"]
 COPY ["AgriLink_DH.Core/AgriLink_DH.Core.csproj", "AgriLink_DH.Core/"]
 COPY ["AgriLink_DH.Domain/AgriLink_DH.Domain.csproj", "AgriLink_DH.Domain/"]
+COPY ["AgriLink_DH.Infrastructure/AgriLink_DH.Infrastructure.csproj", "AgriLink_DH.Infrastructure/"]
 COPY ["AgriLink_DH.Share/AgriLink_DH.Share.csproj", "AgriLink_DH.Share/"]
 RUN dotnet restore "AgriLink_DH.Api/AgriLink_DH.Api.csproj"
 

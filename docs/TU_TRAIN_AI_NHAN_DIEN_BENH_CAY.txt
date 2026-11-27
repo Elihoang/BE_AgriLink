@@ -1,0 +1,391 @@
+================================================================
+   TU TRAIN AI NHAN DIEN BENH CAY - TU A DEN Z
+   Thay the Roboflow bang PyTorch + FastAPI
+================================================================
+
+KIEN TRUC TONG QUAN:
+--------------------
+   FE (React)
+      |  POST /api/diagnose (anh)
+   C# Backend (AgriLink)
+      |  POST http://localhost:8000/predict (anh)
+   Python FastAPI (AI Service)  <-- Model da train (.pt)
+      |
+   Tra ve: { label: "ri_sat", confidence: 0.95 }
+
+
+================================================================
+PHASE 1: CHUAN BI DATASET
+================================================================
+
+BUOC 1.1 - Lay dataset co san tren Kaggle:
+   1. Tao tai khoan tai https://www.kaggle.com
+   2. Tai ve 1 trong 2 dataset:
+      - Coffee Disease Dataset (chuyen ca phe):
+        https://www.kaggle.com/datasets/alvarole/coffee-leaves-disease
+      - PlantVillage (da dang, 38 loai benh):
+        https://www.kaggle.com/datasets/emmarex/plantdisease
+
+   3. Giai nen ra, to chuc thu muc DUNG THEO CAU TRUC SAU:
+
+      dataset/
+      |-- train/
+      |   |-- khoe_manh/          <-- ten thu muc = nhan benh
+      |   |   |-- img001.jpg
+      |   |   |-- img002.jpg
+      |   |-- ri_sat/
+      |   |   |-- img001.jpg
+      |   |-- dom_vong/
+      |       |-- img001.jpg
+      |-- val/                    <-- anh kiem tra (20% tong)
+          |-- khoe_manh/
+          |-- ri_sat/
+          |-- dom_vong/
+
+   ** Moi nhan benh can it nhat 200-500 anh **
+
+BUOC 1.2 - (TUY CHON) Gan nhan anh tu chup:
+   Dung Label Studio (mien phi, chay offline):
+   1. Cai: pip install label-studio
+   2. Chay: label-studio start
+   3. Mo trinh duyet: http://localhost:8080
+   4. Tao project -> Import anh -> Chon task "Image Classification"
+   5. Gan nhan tung anh
+   6. Export ra format "ImageNet" -> copy vao thu muc dataset/
+
+
+================================================================
+PHASE 2: TRAIN MODEL TREN GOOGLE COLAB
+================================================================
+
+BUOC 2.1 - Tao notebook tren Google Colab:
+   1. Vao https://colab.research.google.com
+   2. Tao notebook moi
+   3. Doi Runtime: Runtime -> Change runtime type -> GPU -> Tesla T4
+      (QUAN TRONG: phai bat GPU moi train nhanh duoc)
+
+BUOC 2.2 - Upload dataset len Google Drive:
+   1. Nen thu muc dataset/ thanh dataset.zip
+   2. Upload len Google Drive
+   3. Trong Colab, goi 2 lenh nay:
+
+      from google.colab import drive
+      drive.mount('/content/drive')
+
+      !unzip /content/drive/MyDrive/dataset.zip -d /content/dataset
+
+BUOC 2.3 - Copy doan CODE sau vao Colab va chay tung CELL:
+
+--- CELL 1: Import thu vien ---
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torchvision import datasets, transforms, models
+from torch.utils.data import DataLoader
+import os, json
+
+--- CELL 2: Cau hinh ---
+DATA_DIR    = '/content/dataset'
+NUM_EPOCHS  = 20
+BATCH_SIZE  = 32
+LR          = 0.001
+DEVICE      = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+print(f"Dung thiet bi: {DEVICE}")
+
+--- CELL 3: Load dataset ---
+train_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomRotation(15),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+])
+val_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+])
+
+train_dataset = datasets.ImageFolder(os.path.join(DATA_DIR, 'train'), train_transform)
+val_dataset   = datasets.ImageFolder(os.path.join(DATA_DIR, 'val'),   val_transform)
+train_loader  = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+val_loader    = DataLoader(val_dataset,   batch_size=BATCH_SIZE, shuffle=False)
+
+CLASS_NAMES = train_dataset.classes
+NUM_CLASSES = len(CLASS_NAMES)
+print(f"Cac nhan benh: {CLASS_NAMES}")
+
+--- CELL 4: Tao model (ResNet50 Transfer Learning) ---
+model = models.resnet50(pretrained=True)
+for param in model.parameters():
+    param.requires_grad = False
+model.fc = nn.Sequential(
+    nn.Linear(2048, 512),
+    nn.ReLU(),
+    nn.Dropout(0.3),
+    nn.Linear(512, NUM_CLASSES)
+)
+model = model.to(DEVICE)
+
+--- CELL 5: Train ---
+criterion = nn.CrossEntropyLoss()
+optimizer = optim.Adam(model.fc.parameters(), lr=LR)
+best_val_acc = 0.0
+
+for epoch in range(NUM_EPOCHS):
+    model.train()
+    train_correct = 0
+    for images, labels in train_loader:
+        images, labels = images.to(DEVICE), labels.to(DEVICE)
+        optimizer.zero_grad()
+        outputs = model(images)
+        loss = nn.CrossEntropyLoss()(outputs, labels)
+        loss.backward()
+        optimizer.step()
+        train_correct += (outputs.argmax(1) == labels).sum().item()
+
+    model.eval()
+    val_correct = 0
+    with torch.no_grad():
+        for images, labels in val_loader:
+            images, labels = images.to(DEVICE), labels.to(DEVICE)
+            outputs = model(images)
+            val_correct += (outputs.argmax(1) == labels).sum().item()
+
+    train_acc = train_correct / len(train_dataset) * 100
+    val_acc   = val_correct   / len(val_dataset)   * 100
+    print(f"Epoch [{epoch+1}/{NUM_EPOCHS}]  Train: {train_acc:.1f}%  Val: {val_acc:.1f}%")
+
+    if val_acc > best_val_acc:
+        best_val_acc = val_acc
+        torch.save(model.state_dict(), 'best_model.pt')
+        print(f"  --> Luu model tot nhat: {val_acc:.1f}%")
+
+print(f"\nXONG! Do chinh xac tot nhat: {best_val_acc:.1f}%")
+
+--- CELL 6: Luu class_names va tai ve ---
+with open('class_names.json', 'w', encoding='utf-8') as f:
+    json.dump(CLASS_NAMES, f, ensure_ascii=False)
+
+from google.colab import files
+files.download('best_model.pt')       # <-- TAI VE FILE MODEL
+files.download('class_names.json')    # <-- TAI VE FILE NHAN
+
+
+================================================================
+PHASE 3: TAO PYTHON FASTAPI SERVICE
+================================================================
+
+BUOC 3.1 - Tao cau truc thu muc:
+   python-ai-service/
+   |-- main.py
+   |-- requirements.txt
+   |-- Dockerfile
+   |-- model/
+       |-- best_model.pt       <-- file vua tai ve tu Colab
+       |-- class_names.json    <-- file vua tai ve tu Colab
+
+BUOC 3.2 - Tao file requirements.txt:
+   fastapi==0.111.0
+   uvicorn==0.29.0
+   torch==2.3.0
+   torchvision==0.18.0
+   pillow==10.3.0
+   python-multipart==0.0.9
+
+BUOC 3.3 - Tao file main.py:
+
+   from fastapi import FastAPI, UploadFile, File, HTTPException
+   from fastapi.middleware.cors import CORSMiddleware
+   import torch, torch.nn.functional as F
+   from torchvision import transforms, models
+   import torch.nn as nn
+   from PIL import Image
+   import json, io
+
+   app = FastAPI(title="AgriLink AI Service")
+   app.add_middleware(CORSMiddleware, allow_origins=["*"],
+                      allow_methods=["*"], allow_headers=["*"])
+
+   DEVICE = torch.device('cpu')
+   with open("model/class_names.json", encoding="utf-8") as f:
+       CLASS_NAMES = json.load(f)
+   NUM_CLASSES = len(CLASS_NAMES)
+
+   # Load model
+   model = models.resnet50(pretrained=False)
+   model.fc = nn.Sequential(
+       nn.Linear(2048, 512), nn.ReLU(),
+       nn.Dropout(0.3), nn.Linear(512, NUM_CLASSES)
+   )
+   model.load_state_dict(torch.load("model/best_model.pt", map_location=DEVICE))
+   model.eval()
+
+   transform = transforms.Compose([
+       transforms.Resize((224, 224)),
+       transforms.ToTensor(),
+       transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+   ])
+
+   @app.post("/predict")
+   async def predict(file: UploadFile = File(...)):
+       contents = await file.read()
+       image    = Image.open(io.BytesIO(contents)).convert("RGB")
+       tensor   = transform(image).unsqueeze(0).to(DEVICE)
+
+       with torch.no_grad():
+           outputs    = model(tensor)
+           probs      = F.softmax(outputs, dim=1)[0]
+           confidence = probs.max().item()
+           label      = CLASS_NAMES[probs.argmax().item()]
+
+       top3_probs, top3_idx = torch.topk(probs, min(3, NUM_CLASSES))
+       predictions = [
+           {"label": CLASS_NAMES[i], "confidence": round(p.item(), 4)}
+           for p, i in zip(top3_probs, top3_idx)
+       ]
+       return {"top_prediction": label, "confidence": round(confidence, 4),
+               "predictions": predictions}
+
+   @app.get("/health")
+   async def health():
+       return {"status": "ok", "classes": CLASS_NAMES}
+
+BUOC 3.4 - Chay thu local:
+   pip install -r requirements.txt
+   uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+   Thu goi API:
+   curl -X POST "http://localhost:8000/predict" -F "file=@anh_la_cay.jpg"
+
+   Ket qua tra ve dang:
+   {
+     "top_prediction": "ri_sat",
+     "confidence": 0.955,
+     "predictions": [
+       {"label": "ri_sat",    "confidence": 0.955},
+       {"label": "dom_vong",  "confidence": 0.032},
+       {"label": "khoe_manh", "confidence": 0.013}
+     ]
+   }
+
+
+================================================================
+PHASE 4: TICH HOP VAO C# BACKEND (AgriLink)
+================================================================
+
+BUOC 4.1 - Them vao appsettings.json:
+   "AiService": {
+     "BaseUrl": "http://localhost:8000"
+   }
+
+BUOC 4.2 - Tao file AiServiceSettings.cs trong Core/Configurations/:
+   public class AiServiceSettings
+   {
+       public string BaseUrl { get; set; } = string.Empty;
+   }
+
+BUOC 4.3 - Dang ky trong Program.cs (tuong tu RoboflowSettings):
+   builder.Services.Configure<AiServiceSettings>(
+       builder.Configuration.GetSection("AiService"));
+
+BUOC 4.4 - Chinh DiagnoseController.cs:
+
+   Inject them:
+      IOptions<AiServiceSettings> aiServiceSettings
+
+   Thay doan goi Roboflow:
+      // CU (Roboflow):
+      var url = $"{_roboflowSettings.BaseUrl}/...?api_key=...";
+      // base64 content...
+
+      // MOI (FastAPI cua ban):
+      var url = $"{_aiServiceSettings.BaseUrl}/predict";
+      using var content   = new MultipartFormDataContent();
+      var fileContent     = new StreamContent(image.OpenReadStream());
+      fileContent.Headers.ContentType = new MediaTypeHeaderValue(image.ContentType);
+      content.Add(fileContent, "file", image.FileName);
+      var response = await _httpClient.PostAsync(url, content);
+
+   Parse ket qua: cung dang JSON, chi can thay ten field la xong.
+
+
+================================================================
+PHASE 5: DEPLOY (TUY CHON)
+================================================================
+
+OPTION A - Docker:
+   Tao Dockerfile:
+      FROM python:3.11-slim
+      WORKDIR /app
+      COPY requirements.txt .
+      RUN pip install --no-cache-dir -r requirements.txt
+      COPY . .
+      EXPOSE 8000
+      CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+   Build va chay:
+      docker build -t agrilink-ai .
+      docker run -p 8000:8000 agrilink-ai
+
+OPTION B - Hugging Face Spaces (mien phi):
+   1. Tao tai khoan https://huggingface.co
+   2. Tao Space moi -> chon Docker
+   3. Push code (ke ca file model .pt) len
+   4. Hugging Face tu build -> ban co URL public mien phi
+
+
+================================================================
+CHECKLIST - DANH SACH KIEM TRA
+================================================================
+
+PHASE 1 - Dataset:
+  [ ] Tai dataset tu Kaggle
+  [ ] To chuc thu muc train/ va val/ dung cau truc
+  [ ] (Tuy chon) Cai Label Studio, gan nhan anh tu chup
+
+PHASE 2 - Train:
+  [ ] Mo Google Colab, bat GPU (Tesla T4)
+  [ ] Upload dataset len Google Drive
+  [ ] Copy code train vao Colab, chay tung cell
+  [ ] Tai ve best_model.pt va class_names.json
+
+PHASE 3 - FastAPI:
+  [ ] Tao thu muc python-ai-service/
+  [ ] Copy best_model.pt va class_names.json vao model/
+  [ ] Tao main.py va requirements.txt
+  [ ] Chay: uvicorn main:app --port 8000
+  [ ] Test: goi POST http://localhost:8000/predict
+
+PHASE 4 - Tich hop C#:
+  [ ] Them AiService config vao appsettings.json
+  [ ] Tao AiServiceSettings.cs
+  [ ] Chinh DiagnoseController.cs thay Roboflow -> FastAPI
+  [ ] Test end-to-end: FE -> C# -> Python AI -> ket qua
+
+PHASE 5 - Deploy (tuy chon):
+  [ ] Docker build + run
+  [ ] Hoac deploy Hugging Face Spaces (mien phi)
+
+
+================================================================
+TAI LIEU THAM KHAO
+================================================================
+
+  PyTorch Transfer Learning :  https://pytorch.org/tutorials/beginner/transfer_learning_tutorial.html
+  FastAPI docs               :  https://fastapi.tiangolo.com
+  Google Colab               :  https://colab.research.google.com
+  Label Studio               :  https://labelstud.io
+  PlantVillage dataset       :  https://www.kaggle.com/datasets/emmarex/plantdisease
+  Coffee Disease dataset     :  https://www.kaggle.com/datasets/alvarole/coffee-leaves-disease
+  Hugging Face Spaces        :  https://huggingface.co/spaces
+
+================================================================
+  THU TU LAM: Phase 1 -> 2 -> 3 -> test local -> 4 -> 5
+  THOI GIAN UOC TINH:
+    Phase 1: 1-2 gio (tai + to chuc dataset)
+    Phase 2: 30-60 phut train tren Colab
+    Phase 3: 30 phut tao FastAPI
+    Phase 4: 1-2 gio chinh C# backend
+================================================================

@@ -1,0 +1,399 @@
+================================================================
+HƯỚNG DẪN CHI TIẾT - TỰ TRAIN AI NHẬN DIỆN BỆNH CÂY
+Dành cho: AgriLink - Đồ án tốt nghiệp
+================================================================
+
+TRẠNG THÁI HIỆN TẠI (sau khi AI đã làm tự động):
+─────────────────────────────────────────────────
+✅ Đã cài NuGet: Microsoft.ML.OnnxRuntime (chạy model AI trong C#)
+✅ Đã cài NuGet: SixLabors.ImageSharp (xử lý ảnh trong C#)
+✅ Đã tạo: DiagnoseController.cs (có 2 engine: Roboflow + ONNX)
+✅ Đã tạo: DiagnoseEngineSettings.cs (config switch engine)
+✅ Đã tạo: AI/Models/ (thư mục chứa model sau khi train)
+✅ Đã thêm: appsettings.json → "DiagnoseEngine": { "UseOnnx": false }
+✅ Đã tạo: docs/colab_train_export_onnx.py (script train trên Colab)
+
+HIỆN TẠI: App vẫn đang dùng Roboflow (UseOnnx: false) → bình thường
+
+BẠN CẦN LÀM THÊM (thủ công):
+───────────────────────────────
+Bước 1 → 4: Train model trên Google Colab (Python)
+Bước 5: Copy file model vào thư mục dự án
+Bước 6: Bật ONNX lên trong appsettings.json
+Bước 7: Test thử
+
+================================================================
+BƯỚC 1: CHUẨN BỊ DATASET (làm thủ công, khoảng 30 phút)
+================================================================
+
+1.1 - Tạo tài khoản Kaggle:
+   → Vào https://www.kaggle.com → Sign Up
+
+1.2 - Tải dataset bệnh cây cà phê:
+   → Vào link: https://www.kaggle.com/datasets/alvarole/coffee-leaves-disease
+   → Nhấn "Download" (file zip khoảng 200-500MB)
+   → Giải nén ra thư mục bất kỳ, ví dụ: D:/coffee_dataset/
+
+1.3 - Kiểm tra cấu trúc sau khi giải nén:
+   Thư mục phải có dạng:
+   
+   coffee_dataset/
+   ├── healthy/              ← lá khỏe mạnh
+   │   ├── img001.jpg
+   │   ├── img002.jpg
+   ├── rust/                 ← bệnh rỉ sắt
+   │   ├── img001.jpg
+   └── ...các loại bệnh khác
+   
+   (Nếu cấu trúc khác, không sao - xử lý ở Bước 2)
+
+================================================================
+BƯỚC 2: MỞ GOOGLE COLAB VÀ SETUP (15 phút)
+================================================================
+
+2.1 - Vào Google Colab:
+   → https://colab.research.google.com
+   → Đăng nhập Gmail
+
+2.2 - Tạo notebook mới:
+   → Nhấn "+ New notebook"
+
+2.3 - BẬT GPU (quan trọng, không bật thì train rất chậm):
+   → Thanh menu: Runtime → Change runtime type
+   → Chọn: T4 GPU
+   → Nhấn Save
+
+2.4 - Upload dataset lên Google Drive:
+   → Vào https://drive.google.com
+   → Upload file coffee_dataset.zip (hoặc cả thư mục)
+   → Đợi upload xong
+
+================================================================
+BƯỚC 3: CHẠY CODE TRAIN TRÊN COLAB (copy từng cell)
+================================================================
+
+Mở file: docs/colab_train_export_onnx.py
+Copy từng đoạn code (từ CELL 1 đến CELL 13) vào Colab
+
+─── GIẢI THÍCH TỪNG CELL ───────────────────────────────────────
+
+CELL 1: Import thư viện
+   → Khai báo các công cụ cần dùng
+   → torch: thư viện deep learning
+   → torchvision: xử lý ảnh, load dataset, ResNet model
+
+CELL 2: Mount Google Drive
+   → Kết nối Colab với Google Drive của bạn
+   → Để lưu model vào Drive (không mất khi Colab đóng)
+
+CELL 3: Tải dataset từ Kaggle
+   → Cần upload file kaggle.json (API key)
+   → Lấy kaggle.json: vào Kaggle → Settings → API → Create New Token
+   → Khi chạy cell sẽ có nút "Choose Files" → chọn kaggle.json
+
+CELL 4 - Kiểm tra cấu trúc dataset:
+   → In ra xem thư mục dataset có gì
+   → Để biết tên các class (lá khỏe, rỉ sắt, ...)
+
+CELL 5: Chuẩn bị dataset (hàm prepare_dataset):
+   ┌─ Hàm này làm gì?
+   │  - Đọc toàn bộ ảnh từ dataset
+   │  - Xáo trộn ngẫu nhiên
+   │  - Chia ra: 80% để train, 20% để kiểm tra (val)
+   │  - Copy vào 2 thư mục: dataset/train/ và dataset/val/
+   └─ Kết quả: PyTorch có thể load được
+
+CELL 6: Cấu hình các thông số:
+   DATA_DIR    = đường dẫn dataset
+   NUM_EPOCHS  = 25 (số vòng train - càng nhiều càng chính xác)
+   BATCH_SIZE  = 32 (số ảnh xử lý cùng lúc - phụ thuộc RAM GPU)
+   LR          = 0.001 (tốc độ học - nên để mặc định)
+   DEVICE      = tự nhận GPU nếu có
+
+CELL 7: Load dataset (2 biến transform):
+   ┌─ train_transform làm gì?
+   │  - Resize ảnh về 224x224 (ResNet yêu cầu kích thước này)
+   │  - RandomHorizontalFlip: lật ảnh ngẫu nhiên (augmentation)
+   │  - RandomRotation: xoay ảnh ngẫu nhiên
+   │  - ColorJitter: thay đổi màu sắc ngẫu nhiên
+   │  - ToTensor + Normalize: chuyển ảnh thành số, chuẩn hóa
+   │
+   └─ val_transform làm gì?
+      - Chỉ resize + chuẩn hóa (không augment ảnh val)
+   
+   CLASS_NAMES = danh sách tên các loại bệnh (lấy từ tên thư mục)
+   → VD: ['healthy', 'rust', 'brown_eye_spot', ...]
+
+CELL 8: Tạo model ResNet50:
+   ┌─ Tại sao dùng ResNet50 không phải tự tạo?
+   │  - ResNet50 đã được train trên 1 triệu ảnh thực tế (ImageNet)
+   │  - Nó đã "biết" nhận diện cạnh, màu sắc, kết cấu
+   │  - Ta chỉ cần dạy thêm phần phân biệt bệnh lá cây
+   │
+   ├─ for param in model.parameters(): param.requires_grad = False
+   │  → Đóng băng toàn bộ model cũ (không thay đổi kiến thức có sẵn)
+   │
+   └─ model.fc = nn.Sequential(...)
+      → Thay tầng cuối cùng (classification head) của ResNet
+      → Từ 1000 class của ImageNet → số class bệnh cây của bạn
+
+CELL 9: Train - Phase 1 (10 vòng, chỉ train tầng cuối):
+   ┌─ Vòng lặp train làm gì?
+   │  Mỗi epoch (vòng):
+   │  1. model.train() → bật chế độ train
+   │  2. Đưa từng batch ảnh vào model
+   │  3. model(images) → model dự đoán nhãn bệnh
+   │  4. criterion(outputs, labels) → tính sai số (loss)
+   │  5. loss.backward() → tính gradient (chiều cần điều chỉnh)
+   │  6. optimizer.step() → cập nhật trọng số model
+   │
+   └─ In ra: Train: X% | Val: X% mỗi vòng
+      Lưu model tốt nhất vào best_model.pt
+
+CELL 10: Train - Phase 2 (15 vòng, fine-tune toàn bộ):
+   → Mở khóa toàn bộ layer, train lại với learning rate nhỏ hơn
+   → Kết quả thường tốt hơn Phase 1
+
+CELL 11: Export ra file .onnx (QUAN TRỌNG NHẤT):
+   ┌─ ONNX là gì?
+   │  - Open Neural Network Exchange: định dạng model chung
+   │  - Model train bằng Python/PyTorch
+   │  - Nhưng chạy được trong C# không cần Python
+   │
+   ├─ dummy_input = torch.randn(1, 3, 224, 224)
+   │  → Tạo ảnh giả kích thước [1 ảnh, 3 kênh màu, 224px, 224px]
+   │  → Để cho PyTorch biết đầu vào có hình dạng thế nào
+   │
+   └─ torch.onnx.export(...)
+      → Chuyển model PyTorch → file coffee_disease.onnx
+      → File này C# sẽ đọc được
+
+CELL 12: Kiểm tra file ONNX hợp lệ:
+   → onnx.checker.check_model() đảm bảo file không bị hỏng
+
+CELL 13: Tải về máy tính:
+   → files.download('coffee_disease.onnx')
+   → files.download('class_names.json')
+   → Trình duyệt sẽ tự tải 2 file về thư mục Downloads
+
+================================================================
+BƯỚC 4: THEO DÕI QUÁ TRÌNH TRAIN
+================================================================
+
+Khi train đang chạy sẽ in ra như này:
+   === PHASE 1: Train layer cuoi ===
+   Epoch [ 1/10]  Train: 45.2%  Val: 52.1%
+   Epoch [ 2/10]  Train: 68.3%  Val: 71.4%
+   --> Luu model: Val=71.4%
+   Epoch [ 3/10]  Train: 78.1%  Val: 79.8%
+   ...
+   === PHASE 2: Fine-tune toan bo model ===
+   Epoch [ 1/15]  Train: 85.2%  Val: 87.3%
+   ...
+   XONG! Do chinh xac tot nhat: 92.4%
+
+Mục tiêu: Val Accuracy > 85% là ổn
+           Val Accuracy > 90% là tốt
+
+================================================================
+BƯỚC 5: COPY FILE VÀO DỰ ÁN C# (thủ công)
+================================================================
+
+Sau khi Colab tải về 2 file:
+   coffee_disease.onnx
+   class_names.json
+
+Làm theo bước sau:
+
+5.1 - Tìm thư mục trong dự án:
+   C:\HocTap\CaNhan\AgriLink_DH\AgriLink_DH.Api\AI\Models\
+
+5.2 - Copy 2 file vào đó:
+   C:\HocTap\CaNhan\AgriLink_DH\AgriLink_DH.Api\AI\Models\coffee_disease.onnx
+   C:\HocTap\CaNhan\AgriLink_DH\AgriLink_DH.Api\AI\Models\class_names.json
+
+5.3 - Cấu hình file được copy khi build:
+   Mở file: AgriLink_DH.Api.csproj
+   Thêm đoạn này vào trước </Project>:
+
+   <ItemGroup>
+     <Content Include="AI\Models\coffee_disease.onnx">
+       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+     </Content>
+     <Content Include="AI\Models\class_names.json">
+       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+     </Content>
+   </ItemGroup>
+
+   → Mục đích: Khi dotnet build, 2 file này tự được copy vào thư
+     mục bin/ để app có thể tìm thấy khi chạy
+
+================================================================
+BƯỚC 6: BẬT ONNX LÊN TRONG APPSETTINGS (thủ công, 10 giây)
+================================================================
+
+Mở file: AgriLink_DH.Api/appsettings.json
+
+Tìm đoạn:
+   "DiagnoseEngine": {
+     "UseOnnx": false,   ← ĐANG DÙNG ROBOFLOW
+     ...
+   }
+
+Đổi thành:
+   "DiagnoseEngine": {
+     "UseOnnx": true,    ← ĐỔI SANG ONNX
+     ...
+   }
+
+⚠ Quan trọng: Chỉ đổi SAU KHI đã copy file .onnx vào AI/Models/
+  Nếu chưa có file mà đổi true → app báo lỗi 503
+
+================================================================
+BƯỚC 7: CHẠY VÀ TEST (thủ công)
+================================================================
+
+7.1 - Chạy app:
+   dotnet run
+
+7.2 - Test bằng Swagger:
+   → Vào http://localhost:5243/scalar (hoặc port bạn dùng)
+   → Tìm endpoint: POST /api/diagnose
+   → Upload ảnh lá cây → xem kết quả
+
+7.3 - Kết quả trả về:
+   {
+     "disease":      "rust",
+     "diseaseLabel": "Gỉ sắt lá",
+     "confidence":   0.942,
+     "advice":       "Phun thuốc gốc đồng..."
+   }
+
+7.4 - Xem log để biết dùng engine nào:
+   [DIAGNOSE] Engine=ONNX File=leaf.jpg Size=245KB
+           hoặc
+   [DIAGNOSE] Engine=Roboflow File=leaf.jpg Size=245KB
+
+================================================================
+GIẢI THÍCH CODE C# TRONG DiagnoseController.cs
+================================================================
+
+─── HÀM 1: Diagnose() - Điểm vào chính ──────────────────────
+
+   public async Task<ActionResult<...>> Diagnose(IFormFile image)
+   
+   → Nhận ảnh từ frontend (multipart/form-data)
+   → Kiểm tra ảnh có hợp lệ không (null, > 10MB)
+   → Đọc config UseOnnx: true/false
+   → Gọi DiagnoseWithOnnx() HOẶC DiagnoseWithRoboflow()
+   → Trả về kết quả cho frontend
+
+─── HÀM 2: DiagnoseWithOnnx() - Engine ONNX ─────────────────
+
+   private async Task<...> DiagnoseWithOnnx(IFormFile image)
+   
+   Bước 1: Kiểm tra file model tồn tại không
+      → Nếu chưa copy .onnx vào AI/Models/ → trả lỗi 503
+   
+   Bước 2: Đọc danh sách tên bệnh từ class_names.json
+      → VD: ["healthy", "rust", "brown_eye_spot"]
+   
+   Bước 3: Đọc ảnh + tiền xử lý (gọi PreprocessImageToTensor)
+   
+   Bước 4: Chạy model ONNX
+      using var session = new InferenceSession(modelPath)
+      → Tải model từ file .onnx vào bộ nhớ
+      session.Run(inputs)
+      → Đưa ảnh qua model → nhận mảng số (logits)
+   
+   Bước 5: Tính Softmax (gọi Softmax())
+      → Chuyển mảng số thô → % xác suất từng loại bệnh
+   
+   Bước 6: Lấy nhãn có xác suất cao nhất
+      → topIdx = vị trí max
+      → topClass = CLASS_NAMES[topIdx] = tên bệnh
+   
+   Bước 7: Lookup DiseaseMap → tên tiếng Việt + lời khuyên
+   
+   Bước 8: Trả về DiagnoseResultDto
+
+─── HÀM 3: PreprocessImageToTensor() - Xử lý ảnh ───────────
+
+   private static DenseTensor<float> PreprocessImageToTensor(Stream)
+   
+   → Load ảnh từ stream bằng SixLabors.ImageSharp
+   → Resize về 224x224 pixels (ResNet yêu cầu)
+   → Chuyển từng pixel RGB → số float
+   → Chuẩn hóa theo ImageNet: (giá_trị - mean) / std
+      mean = [0.485, 0.456, 0.406]  ← trung bình màu ImageNet
+      std  = [0.229, 0.224, 0.225]  ← độ lệch chuẩn ImageNet
+   → Sắp xếp lại: [Height, Width, Channel] → [1, Channel, H, W]
+   
+   Lý do chuẩn hóa: ResNet50 được pre-train với chuẩn hóa này
+   Nếu không chuẩn hóa → kết quả sai hoàn toàn
+
+─── HÀM 4: Softmax() - Tính xác suất ────────────────────────
+
+   private static float[] Softmax(float[] logits)
+   
+   Model ONNX trả về mảng số thô (logits), VD:
+      [2.3, 0.1, -1.5, 3.8]  ← không phải xác suất
+   
+   Softmax chuyển thành xác suất:
+      [0.12, 0.05, 0.01, 0.82]  ← tổng = 1.0 = 100%
+   
+   Nghĩa là: class cuối có 82% xác suất
+
+─── HÀM 5: DiagnoseWithRoboflow() - Engine cũ ───────────────
+
+   private async Task<...> DiagnoseWithRoboflow(IFormFile image)
+   
+   → Giữ nguyên code cũ 100%
+   → Convert ảnh → base64
+   → Gọi API Roboflow
+   → Parse JSON kết quả
+   → Trả về giống hệt ONNX
+   
+   Bật lại: đổi UseOnnx: false trong appsettings.json
+
+─── DiseaseMap - Từ điển bệnh ───────────────────────────────
+
+   private static readonly Dictionary<string, (string Label, string Advice)> DiseaseMap
+   
+   → Map từ tên class tiếng Anh → tiếng Việt + lời khuyên
+   → StringComparer.OrdinalIgnoreCase: không phân biệt hoa thường
+   → VD: "rust" → ("Gỉ sắt lá", "Phun thuốc gốc đồng...")
+   
+   Bạn có thể thêm tên class mới vào đây sau khi train
+   tùy theo tên thư mục trong dataset của bạn
+
+================================================================
+BẢNG SO SÁNH 2 LUỒNG
+================================================================
+
+Khi UseOnnx: false (ROBOFLOW - hiện tại):
+   Ảnh → base64 → gửi HTTP → Roboflow server → nhận JSON → hiện kết quả
+   Cần: Internet + API Key + trả tiền
+
+Khi UseOnnx: true (ONNX - sau khi train):
+   Ảnh → xử lý → InferenceSession → model.onnx → tính Softmax → hiện kết quả
+   Cần: File .onnx trong thư mục AI/Models/
+   Không cần: Internet, API Key, tiền thuê
+
+================================================================
+TỔNG KẾT - CHECKLIST CÒN LẠI BẠN CẦN LÀM
+================================================================
+
+[ ] B1: Vào Kaggle tải dataset cà phê
+[ ] B2: Vào Google Colab, bật GPU T4
+[ ] B3: Upload dataset lên Drive
+[ ] B4: Copy code từ colab_train_export_onnx.py → chạy từng cell
+[ ] B5: Đợi train xong → tải về coffee_disease.onnx + class_names.json
+[ ] B6: Copy 2 file vào: AgriLink_DH.Api/AI/Models/
+[ ] B7: Mở AgriLink_DH.Api.csproj → thêm <ItemGroup> để copy file
+[ ] B8: Mở appsettings.json → đổi "UseOnnx": true
+[ ] B9: dotnet run → test trên Swagger
+
+⚠ Nếu Val Accuracy dưới 70%: tăng NUM_EPOCHS = 30 và train lại
+⚠ Nếu muốn quay lại Roboflow: chỉ cần đổi "UseOnnx": false
+================================================================

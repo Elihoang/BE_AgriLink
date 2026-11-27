@@ -66,17 +66,17 @@ public class RedisDebugController : ControllerBase
             }
 
             // Try parse JSON
-            object result;
+            object? result;
             try
             {
-                result = JsonSerializer.Deserialize<object>(value.ToString());
+                result = JsonSerializer.Deserialize<object>(value.ToString() ?? string.Empty);
             }
             catch
             {
                 result = value.ToString(); // Plain string
             }
 
-            return Ok(ApiResponse<object>.SuccessResponse(result));
+            return Ok(ApiResponse<object>.SuccessResponse(result ?? string.Empty));
         }
         catch (Exception ex)
         {
@@ -122,7 +122,7 @@ public class RedisDebugController : ControllerBase
     }
 
     /// <summary>
-    /// 🗑️ Xóa 1 key
+    /// Xóa 1 key
     /// </summary>
     [HttpDelete("delete/{key}")]
     public async Task<ActionResult<ApiResponse<bool>>> DeleteKey(string key)
@@ -141,7 +141,7 @@ public class RedisDebugController : ControllerBase
     }
 
     /// <summary>
-    /// 🔥 DANGER: Xóa TẤT CẢ keys (flush database)
+    ///  DANGER: Xóa TẤT CẢ keys (flush database)
     /// </summary>
     [HttpDelete("flush-all")]
     public async Task<ActionResult<ApiResponse<string>>> FlushAll()
@@ -160,7 +160,7 @@ public class RedisDebugController : ControllerBase
     }
 
     /// <summary>
-    /// ℹ️ Redis Server Info
+    ///  Redis Server Info
     /// </summary>
     [HttpGet("info")]
     public async Task<ActionResult<ApiResponse<object>>> GetServerInfo()
@@ -189,7 +189,7 @@ public class RedisDebugController : ControllerBase
     }
 
     /// <summary>
-    /// 🔑 Lấy tất cả Refresh Tokens đang lưu trong Redis
+    /// Lấy tất cả Refresh Tokens đang lưu trong Redis
     /// </summary>
     [HttpGet("refresh-tokens")]
     public async Task<ActionResult<ApiResponse<object>>> GetAllRefreshTokens()

@@ -17,7 +17,14 @@ public class MarketPriceService : BaseCachedService
     private readonly IConfiguration _configuration;
     
     private const string CACHE_KEY = "market_prices";
+    private const string SCRAPING_CACHE_KEY = "market_prices:scraping";
     private const int CACHE_MINUTES = 30;
+    private const int DEFAULT_SCRAPED_CACHE_HOURS = 26;
+    private static readonly SemaphoreSlim _scrapeLock = new(1, 1);
+
+    // L1 In-Memory cache (phòng trường hợp Redis cloud tạm ngắt/timeout thì user vẫn nhận data tức thì <5ms)
+    private static MarketPriceResponseDto? _memoryScrapedCache;
+    private static DateTime _memoryScrapedExpiryUtc = DateTime.MinValue;
 
     public MarketPriceService(
         IHttpClientFactory httpClientFactory,
@@ -74,23 +81,126 @@ public class MarketPriceService : BaseCachedService
     // ==================== PUBLIC METHODS FOR CONTROLLER ====================
     
     /// <summary>
-    /// Lấy giá từ Web Scraping (public method cho controller)
-    /// Fallback: giacaphe.com -> puppeteer -> API
+    /// Lấy giá cà phê/hồ tiêu từ Web Scraping thông qua Cache 2 tầng (L1 In-Memory + L2 Redis).
+    /// Dữ liệu được Quartz.NET tự động cào vào lúc 9h-10h30 sáng hằng ngày,
+    /// nên user truy cập sẽ đọc ngay từ Cache trong vài ms (không phải chờ cào web).
     /// </summary>
     public async Task<MarketPriceResponseDto?> GetPricesFromScrapingAsync()
     {
+        // 1. Kiểm tra L1 In-Memory Cache trước (tức thì <1ms, không bị block nếu Redis cloud tạm lỗi)
+        if (_memoryScrapedCache != null && DateTime.UtcNow < _memoryScrapedExpiryUtc && _memoryScrapedCache.Commodities.Any())
+        {
+            _memoryScrapedCache.IsFromCache = true;
+            return _memoryScrapedCache;
+        }
+
+        // 2. Kiểm tra L2 Redis Cache
+        try
+        {
+            var cached = await CacheService.GetAsync<MarketPriceResponseDto>(SCRAPING_CACHE_KEY);
+            if (cached != null && cached.Commodities.Any())
+            {
+                cached.IsFromCache = true;
+                var cacheHours = _configuration.GetValue<int?>("MarketPrice:ScrapedCacheHours") ?? DEFAULT_SCRAPED_CACHE_HOURS;
+                _memoryScrapedCache = cached;
+                _memoryScrapedExpiryUtc = DateTime.UtcNow.AddHours(cacheHours);
+                return cached;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Redis unavailable when reading scraped market prices, falling back to live scrape.");
+        }
+
+        // 3. Cache miss cả L1 & L2 -> dùng SemaphoreSlim tránh nhiều user cùng lúc cào song song (cache stampede)
+        await _scrapeLock.WaitAsync();
+        try
+        {
+            if (_memoryScrapedCache != null && DateTime.UtcNow < _memoryScrapedExpiryUtc && _memoryScrapedCache.Commodities.Any())
+            {
+                _memoryScrapedCache.IsFromCache = true;
+                return _memoryScrapedCache;
+            }
+
+            try
+            {
+                var cached = await CacheService.GetAsync<MarketPriceResponseDto>(SCRAPING_CACHE_KEY);
+                if (cached != null && cached.Commodities.Any())
+                {
+                    cached.IsFromCache = true;
+                    return cached;
+                }
+            }
+            catch { /* ignore */ }
+
+            _logger.LogInformation("Scraped market price cache miss. Triggering fallback crawl...");
+            return await CrawlAndCacheScrapedPricesAsync();
+        }
+        finally
+        {
+            _scrapeLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Kiểm tra Cache (L1 hoặc Redis) đã có dữ liệu cào giá cà phê hay chưa (dùng cho warm-up khi khởi động server).
+    /// </summary>
+    public async Task<bool> HasScrapedCacheAsync()
+    {
+        if (_memoryScrapedCache != null && DateTime.UtcNow < _memoryScrapedExpiryUtc && _memoryScrapedCache.Commodities.Any())
+            return true;
+
+        return await CacheExistsAsync(SCRAPING_CACHE_KEY);
+    }
+
+    /// <summary>
+    /// Cào trực tiếp từ nguồn web (chocaphe.vn -> Puppeteer -> TwelveData fallback)
+    /// và lưu đè vào cả L1 Memory + L2 Redis với TTL dài (mặc định 26 giờ).
+    /// Được gọi tự động bởi Quartz.NET Job vào khung 9h-10h30 sáng hoặc khi Admin bấm crawl thủ công.
+    /// </summary>
+    public async Task<MarketPriceResponseDto?> CrawlAndCacheScrapedPricesAsync()
+    {
         // Try fast HttpClient first
         var result = await FetchFromChoCaPheAsync();
-        if (result != null && result.Commodities.Any()) return result;
 
         // Fallback to Puppeteer for dynamic rendering
-        _logger.LogWarning("ChoCaPhe.vn scraping via HttpClient failed (JS rendering detected), trying Puppeteer fallback...");
-        result = await FetchFromChoCaPheWithPuppeteerAsync();
-        if (result != null && result.Commodities.Any()) return result;
+        if (result == null || !result.Commodities.Any())
+        {
+            _logger.LogWarning("ChoCaPhe.vn scraping via HttpClient failed (JS rendering detected), trying Puppeteer fallback...");
+            result = await FetchFromChoCaPheWithPuppeteerAsync();
+        }
 
         // Final fallback to Global API conversion
-        _logger.LogWarning("Scraping failed, using TwelveData conversion fallback...");
-        return await FetchFromTwelveDataAsync();
+        if (result == null || !result.Commodities.Any())
+        {
+            _logger.LogWarning("Scraping failed, using TwelveData conversion fallback...");
+            result = await FetchFromTwelveDataAsync();
+        }
+
+        if (result != null && result.Commodities.Any())
+        {
+            result.IsFromCache = false;
+            var cacheHours = _configuration.GetValue<int?>("MarketPrice:ScrapedCacheHours") ?? DEFAULT_SCRAPED_CACHE_HOURS;
+
+            // Lưu L1 In-Memory ngay lập tức
+            _memoryScrapedCache = result;
+            _memoryScrapedExpiryUtc = DateTime.UtcNow.AddHours(cacheHours);
+
+            // Lưu L2 Redis (best-effort)
+            try
+            {
+                await CacheService.SetAsync(SCRAPING_CACHE_KEY, result, TimeSpan.FromHours(cacheHours));
+                _logger.LogInformation(
+                    "[MarketPrice] Saved scraped coffee prices to Memory & Redis (key={Key}, TTL={Hours}h, commodities={Count})",
+                    SCRAPING_CACHE_KEY, cacheHours, result.Commodities.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[MarketPrice] Saved to L1 Memory, but failed to write L2 Redis (Redis may be offline)");
+            }
+        }
+
+        return result;
     }
 
     public async Task<MarketPriceResponseDto?> GetPricesFromTwelveDataAsync() => await FetchFromTwelveDataAsync();
@@ -360,7 +470,9 @@ public class MarketPriceService : BaseCachedService
     /// </summary>
     public async Task ClearCacheAsync()
     {
-        await CacheService.DeleteAsync(CACHE_KEY);
-        _logger.LogInformation("Market price cache cleared");
+        _memoryScrapedCache = null;
+        _memoryScrapedExpiryUtc = DateTime.MinValue;
+        await InvalidateMultipleCachesAsync(CACHE_KEY, SCRAPING_CACHE_KEY);
+        _logger.LogInformation("Market price caches cleared (L1 Memory + Redis: {Key1}, {Key2})", CACHE_KEY, SCRAPING_CACHE_KEY);
     }
 }

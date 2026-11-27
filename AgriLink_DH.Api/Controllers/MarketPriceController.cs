@@ -121,16 +121,37 @@ public class MarketPriceController : ControllerBase
         try
         {
             await _marketPriceService.ClearCacheAsync();
-            var result = await _marketPriceService.GetMarketPricesAsync();
+            var result = await _marketPriceService.CrawlAndCacheScrapedPricesAsync();
             if (result == null)
                 return StatusCode(502, ApiResponse<MarketPriceResponseDto>.ErrorResponse("Không lấy được dữ liệu sau refresh", 502));
 
-            return Ok(ApiResponse<MarketPriceResponseDto>.SuccessResponse(result, "Làm mới dữ liệu thành công"));
+            return Ok(ApiResponse<MarketPriceResponseDto>.SuccessResponse(result, "Làm mới và cập nhật cache giá cà phê thành công"));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error refreshing market prices");
             return StatusCode(500, ApiResponse<MarketPriceResponseDto>.ErrorResponse("Lỗi khi refresh dữ liệu", 500));
+        }
+    }
+
+    /// <summary>
+    /// [ADMIN] Kích hoạt cào giá cà phê từ web và cập nhật ngay vào Redis (không cần đợi lịch Quartz 9h-10h30)
+    /// </summary>
+    [HttpPost("crawl-now")]
+    public async Task<ActionResult<ApiResponse<MarketPriceResponseDto>>> CrawlNow()
+    {
+        try
+        {
+            var result = await _marketPriceService.CrawlAndCacheScrapedPricesAsync();
+            if (result == null)
+                return StatusCode(502, ApiResponse<MarketPriceResponseDto>.ErrorResponse("Không thể cào dữ liệu giá cà phê lúc này", 502));
+
+            return Ok(ApiResponse<MarketPriceResponseDto>.SuccessResponse(result, "Đã cào dữ liệu giá cà phê và lưu vào Redis thành công"));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error during manual coffee price crawl");
+            return StatusCode(500, ApiResponse<MarketPriceResponseDto>.ErrorResponse("Lỗi khi cào dữ liệu giá cà phê", 500));
         }
     }
 
